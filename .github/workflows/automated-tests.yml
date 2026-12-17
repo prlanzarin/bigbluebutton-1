@@ -9,7 +9,6 @@ on:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "bigbluebutton-html5/public/locales/*.json"
   pull_request:
     types: [opened, synchronize, reopened]
     paths-ignore:
@@ -216,6 +215,33 @@ jobs:
         with:
           path: bbb-libreoffice.tar
           key: ${{ steps.libreoffice-cache.outputs.cache-primary-key }}
+  # A push that changes only files the pull_request trigger ignores (keep
+  # the two lists in sync) still has to reach the package repo, so it
+  # builds and publishes the packages. It runs no test suite: those files
+  # cannot change what the suites test.
+  test-suites-changes:
+    runs-on: ${{ vars.CI_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
+    steps:
+      - name: Checkout commit/branch
+        if: github.event_name == 'push'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+      - name: Check what the push touches
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != push ] \
+            || ! git fetch --quiet --depth=1 origin "$BEFORE" 2>/dev/null \
+            || ! files=$(git diff --name-only "$BEFORE" HEAD) \
+            || printf '%s\n' "$files" | grep -qvE '^(docs/|bigbluebutton-html5/public/locales/[^/]+\.json$|.+\.md$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
   # Whether the change touches what the API conformance suite tests: a PR's
   # merge commit against its target branch, a push against the commit
   # before it. That is anything that goes into the five debs Tier 1 runs,
@@ -549,7 +575,8 @@ jobs:
       - unify-artifacts
       - bbb-libreoffice-image
       - plan-playwright-shards
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all'
+      - test-suites-changes
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all') && needs.test-suites-changes.outputs.run == 'true'
     runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
@@ -803,7 +830,8 @@ jobs:
     needs:
       - unify-artifacts
       - bbb-libreoffice-image
-    if: github.event_name != 'workflow_dispatch' || inputs.jobs == 'all'
+      - test-suites-changes
+    if: (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all') && needs.test-suites-changes.outputs.run == 'true'
     runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
@@ -1261,7 +1289,8 @@ jobs:
       - detect-presentation-conversion-changes
       - unify-artifacts
       - bbb-libreoffice-image
-    if: needs.detect-presentation-conversion-changes.outputs.run == 'true'
+      - test-suites-changes
+    if: needs.detect-presentation-conversion-changes.outputs.run == 'true' && needs.test-suites-changes.outputs.run == 'true'
     runs-on: ${{ vars.CI_HEAVY_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 180
     defaults:
